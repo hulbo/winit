@@ -3,9 +3,10 @@
 이 저장소는 [모눈](https://github.com/hulbo/monun)(Rust로 만든 개인용 스프레드시트)이 쓰는 winit을 두는
 포크입니다. 모눈의 안드로이드 앱을 삼성 덱스(DeX)에서 Windows판처럼 마우스로 쓰려고 만들었습니다.
 
-> **모눈이 쓰는 코드는 이 `master`가 아니라 [`android-mouse`](https://github.com/hulbo/winit/tree/android-mouse)
-> 브랜치에 있습니다.** `master`는 포크할 때 받은 원본(storytold/winit)의 `master` 그대로이고, 이 README만
-> 바꿨습니다.
+> **브랜치:**
+> - [`android-mouse`](https://github.com/hulbo/winit/tree/android-mouse): 모눈이 쓰는 코드입니다. 모눈은 이
+>   브랜치의 커밋 `dafe478d`에 고정돼 있습니다. 그 뒤에 이 README를 넣은 커밋이 있지만 코드는 같습니다.
+> - `master`: 포크할 때 받은 원본(storytold/winit)의 `master` 그대로이고, 이 README만 바꿨습니다.
 
 ## winit이 무엇인가
 
@@ -30,7 +31,7 @@ winit은 창을 만들고 관리하는 Rust 라이브러리입니다. 창을 띄
 ```
 rust-windowing/winit   태그 v0.30.13 (e9809ef5)          원본
  └ storytold/winit     craft/0.30.13의 커밋 a517b384     W1–W27: 입력기 · DPI · Wayland 클립보드 등
-    └ hulbo/winit      android-mouse (dafe478d)          W48: 안드로이드 마우스 ← 모눈이 쓰는 것
+    └ hulbo/winit      android-mouse의 커밋 dafe478d     W48: 안드로이드 마우스 ← 모눈이 쓰는 것
 ```
 
 - **storytold/winit:** storytold가 자신의 egui 앱들을 위해 winit 0.30.13에 수정을 얹은 포크입니다. 모눈은
@@ -60,13 +61,16 @@ rust-windowing/winit   태그 v0.30.13 (e9809ef5)          원본
 | 창이 포커스를 잃을 때 | — | 누르고 있던 키와 단추를 놓은 것으로 보냄 |
 | 손가락 · 펜 | 터치 | 터치 그대로 |
 
-- 고친 파일: `src/platform_impl/android/mod.rs`(이벤트 변환), `src/platform_impl/android/mouse.rs`(새 파일,
-  무엇을 마우스로 볼지 정하는 규칙), `src/platform_impl/android/keycodes.rs`(보조키),
-  `tests/pointer_patches.rs`(이 수정이 그대로 있는지 확인하는 테스트), `PATCHES.md`(W48 행).
-- 커밋: `e869a253`(마우스), `58c1c25e`(터치패드 클릭), 그리고 `PATCHES.md` 행 커밋 둘(`e913dd4c`, `dafe478d`).
-- 안드로이드 13(API 33)부터 있는 함수(`AMotionEvent_getActionButton`)는 쓰지 않습니다. 그래서 그보다 옛
-  안드로이드에서도 라이브러리가 그대로 로드됩니다.
-- 안드로이드 쪽 코드만 바꿨습니다. Windows 등 다른 플랫폼의 동작은 storytold 포크와 같습니다.
+- **고친 파일:**
+  - `src/platform_impl/android/mod.rs`: 이벤트 변환
+  - `src/platform_impl/android/mouse.rs`: 새 파일, 무엇을 마우스로 볼지 정하는 규칙
+  - `src/platform_impl/android/keycodes.rs`: 보조키
+  - `tests/pointer_patches.rs`: 이 수정이 그대로 있는지 확인하는 테스트
+  - `PATCHES.md`: W48 행
+- **커밋:** `e869a253`(마우스), `58c1c25e`(터치패드 클릭), 그리고 `PATCHES.md` 행 커밋 둘(`e913dd4c`, `dafe478d`).
+- **옛 안드로이드:** 안드로이드 13(API 33)부터 있는 함수(`AMotionEvent_getActionButton`)는 쓰지 않습니다. 그래서
+  그보다 옛 안드로이드에서도 라이브러리가 그대로 로드됩니다.
+- **다른 플랫폼:** 안드로이드 쪽 코드만 바꿨습니다. Windows 등 다른 플랫폼의 동작은 storytold 포크와 같습니다.
 
 ## 모눈이 이 포크를 쓰는 방법
 
@@ -102,9 +106,11 @@ winit = { git = "https://github.com/hulbo/winit.git", rev = "dafe478d48457b9f779
 
 - **storytold를 따라갈 때:** storytold/winit의 `craft/0.30.13`에 새 커밋이 있고 모눈이 그것을 받아야 할 때
   (storytold/egui 포크를 올릴 때 등) 다음 순서로 합니다.
-  1. `android-mouse`를 그 커밋 위로 다시 얹습니다(rebase).
+  1. `android-mouse`를 그 커밋 위로 다시 얹습니다(rebase). README 커밋도 함께 옮깁니다.
   2. `PATCHES.md`의 W48 행 커밋 번호를 고칩니다.
-  3. 모눈 `Cargo.toml`의 `rev`를 바꿉니다.
+  3. 모눈 `Cargo.toml`의 `rev`를 바꿉니다. 이 README의 커밋 번호도 고칩니다(두 브랜치 모두).
+- **옛 커밋 남기기:** 다시 얹은 뒤에도 옛 커밋(`dafe478d` 등)이 지워지지 않게 태그나 브랜치를 남깁니다. 모눈의
+  지난 버전들이 그 커밋으로 빌드되기 때문입니다.
 - **W48을 뺄 때:** 다음 중 하나가 되면 W48을 빼고 storytold 포크로 돌아갑니다(둘 다 두지 않습니다).
   - 원본 winit 릴리스에 안드로이드 마우스 입력이 들어간 경우
   - storytold/winit PR #25(W35: 같은 일을 입력 장치 종류로 하는 수정, 아직 열려 있음)가 합쳐진 경우
@@ -120,5 +126,5 @@ winit = { git = "https://github.com/hulbo/winit.git", rev = "dafe478d48457b9f779
 
 ## 라이선스
 
-원본과 같이 Apache License 2.0입니다([LICENSE](LICENSE)). 다만 `dpi` 폴더(`master`에만 있음)에는 `LICENSE`가
-다 적용되지 않습니다. 자세한 내용은 그 폴더의 README에 있습니다.
+원본과 같이 Apache License 2.0입니다([LICENSE](LICENSE)). `dpi` 폴더에는 그 폴더의 라이선스 파일이 따로
+있습니다.
