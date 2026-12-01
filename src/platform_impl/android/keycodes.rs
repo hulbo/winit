@@ -1,7 +1,11 @@
-use android_activity::input::{KeyAction, KeyEvent, KeyMapChar, Keycode};
+use android_activity::input::{KeyAction, KeyEvent, KeyMapChar, Keycode, MetaState};
 use android_activity::AndroidApp;
 
-use crate::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKey, NativeKeyCode, PhysicalKey};
+use crate::event::Modifiers;
+use crate::keyboard::{
+    Key, KeyCode, KeyLocation, ModifiersKeys, ModifiersState, NamedKey, NativeKey, NativeKeyCode,
+    PhysicalKey,
+};
 
 pub fn to_physical_key(keycode: Keycode) -> PhysicalKey {
     PhysicalKey::Code(match keycode {
@@ -605,4 +609,23 @@ pub fn to_location(keycode: Keycode) -> KeyLocation {
 
         _ => KeyLocation::Standard,
     }
+}
+
+/// The modifier keys an input event's meta state holds.
+pub fn to_modifiers(meta: MetaState) -> Modifiers {
+    let mut state = ModifiersState::empty();
+    state.set(ModifiersState::SHIFT, meta.shift_on());
+    state.set(ModifiersState::CONTROL, meta.ctrl_on());
+    state.set(ModifiersState::ALT, meta.alt_on());
+    state.set(ModifiersState::SUPER, meta.meta_on());
+    let mut pressed_mods = ModifiersKeys::empty();
+    pressed_mods.set(ModifiersKeys::LSHIFT, meta.shift_left_on());
+    pressed_mods.set(ModifiersKeys::RSHIFT, meta.shift_right_on());
+    pressed_mods.set(ModifiersKeys::LCONTROL, meta.ctrl_left_on());
+    pressed_mods.set(ModifiersKeys::RCONTROL, meta.ctrl_right_on());
+    pressed_mods.set(ModifiersKeys::LALT, meta.alt_left_on());
+    pressed_mods.set(ModifiersKeys::RALT, meta.alt_right_on());
+    pressed_mods.set(ModifiersKeys::LSUPER, meta.meta_left_on());
+    pressed_mods.set(ModifiersKeys::RSUPER, meta.meta_right_on());
+    Modifiers { state, pressed_mods }
 }

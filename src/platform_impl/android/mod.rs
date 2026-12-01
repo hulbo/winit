@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{
+    Axis, InputEvent, KeyAction, Keycode, MotionAction, MotionEvent, Source, ToolType,
+};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -26,6 +28,7 @@ use crate::window::{
 };
 
 mod keycodes;
+mod mouse;
 
 pub(crate) use crate::cursor::{
     NoCustomCursor as PlatformCustomCursor, NoCustomCursor as PlatformCustomCursorSource,
@@ -131,6 +134,26 @@ impl RedrawRequester {
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct KeyEventExtra {}
 
+/// Whether a motion event is a mouse's (a touchpad's cursor too) rather than a finger's or a pen's
+/// on the screen. Hovering and wheel turns are a cursor's whatever drives it: a touch can't carry
+/// them.
+fn is_mouse(motion_event: &MotionEvent<'_>) -> bool {
+    match motion_event.action() {
+        MotionAction::HoverEnter
+        | MotionAction::HoverMove
+        | MotionAction::HoverExit
+        | MotionAction::Scroll => return true,
+        _ => {},
+    }
+    match motion_event.pointers().next().map(|pointer| pointer.tool_type()) {
+        Some(ToolType::Mouse) => true,
+        // Events injected without a tool (`adb shell input mouse` on older Android) go by their
+        // source.
+        Some(ToolType::Unknown) => motion_event.source() == Source::Mouse,
+        _ => false,
+    }
+}
+
 pub struct EventLoop<T: 'static> {
     pub(crate) android_app: AndroidApp,
     window_target: event_loop::ActiveEventLoop,
@@ -143,6 +166,10 @@ pub struct EventLoop<T: 'static> {
     cause: StartCause,
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
+    /// The modifier keys held, as the last input event's meta state said.
+    modifiers: event::Modifiers,
+    /// The mouse buttons held (`mouse::held`).
+    mouse_buttons: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +219,8 @@ impl<T: 'static> EventLoop<T> {
             cause: StartCause::Init,
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
+            modifiers: event::Modifiers::default(),
+            mouse_buttons: 0,
         })
     }
 
@@ -234,6 +263,24 @@ impl<T: 'static> EventLoop<T> {
                 },
                 MainEvent::LostFocus => {
                     HAS_FOCUS.store(false, Ordering::Relaxed);
+                    // Keys and buttons held as the window loses the focus (a system gesture, the
+                    // app switcher) come up elsewhere: none is held any more, as on the other
+                    // platforms.
+                    self.update_modifiers(event::Modifiers::default(), callback);
+                    let held = std::mem::take(&mut self.mouse_buttons);
+                    for (state, button) in mouse::changes(held, 0) {
+                        callback(
+                            event::Event::WindowEvent {
+                                window_id: window::WindowId(WindowId),
+                                event: event::WindowEvent::MouseInput {
+                                    device_id: event::DeviceId(DeviceId::dummy()),
+                                    state,
+                                    button,
+                                },
+                            },
+                            self.window_target(),
+                        );
+                    }
                     callback(
                         event::Event::WindowEvent {
                             window_id: window::WindowId(WindowId),
@@ -373,7 +420,12 @@ impl<T: 'static> EventLoop<T> {
     {
         let mut input_status = InputStatus::Handled;
         match event {
+            InputEvent::MotionEvent(motion_event) if is_mouse(motion_event) => {
+                self.update_modifiers(keycodes::to_modifiers(motion_event.meta_state()), callback);
+                self.handle_mouse_event(motion_event, callback);
+            },
             InputEvent::MotionEvent(motion_event) => {
+                self.update_modifiers(keycodes::to_modifiers(motion_event.meta_state()), callback);
                 let window_id = window::WindowId(WindowId);
                 let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
 
@@ -384,9 +436,8 @@ impl<T: 'static> EventLoop<T> {
                     MotionAction::Up | MotionAction::PointerUp => Some(event::TouchPhase::Ended),
                     MotionAction::Move => Some(event::TouchPhase::Moved),
                     MotionAction::Cancel => Some(event::TouchPhase::Cancelled),
-                    _ => {
-                        None // TODO mouse events
-                    },
+                    // Hovering, wheels and buttons are a mouse's (`is_mouse`).
+                    _ => None,
                 };
                 if let Some(phase) = phase {
                     let pointers: Box<dyn Iterator<Item = android_activity::input::Pointer<'_>>> =
@@ -423,6 +474,7 @@ impl<T: 'static> EventLoop<T> {
                 }
             },
             InputEvent::KeyEvent(key) => {
+                self.update_modifiers(keycodes::to_modifiers(key.meta_state()), callback);
                 match key.key_code() {
                     // Flag keys related to volume as unhandled. While winit does not have a way for
                     // applications to configure what keys to flag as handled,
@@ -479,6 +531,107 @@ impl<T: 'static> EventLoop<T> {
         }
 
         input_status
+    }
+
+    /// A mouse's motion event (`is_mouse`) as a PC's: the cursor's moves, its buttons and its wheel.
+    /// Android ends the hover as a button goes down and starts it again once the last is released,
+    /// so a click comes as `HoverExit`, `Down`, `ButtonPress`, `ButtonRelease`, `Up`, `HoverEnter`.
+    fn handle_mouse_event<F>(&mut self, motion_event: &MotionEvent<'_>, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        let window_id = window::WindowId(WindowId);
+        let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
+        let action = motion_event.action();
+        let pointer = match action {
+            MotionAction::Down
+            | MotionAction::Up
+            | MotionAction::PointerDown
+            | MotionAction::PointerUp => {
+                Some(motion_event.pointer_at_index(motion_event.pointer_index()))
+            },
+            _ => motion_event.pointers().next(),
+        };
+        let Some(pointer) = pointer else { return };
+        let position = PhysicalPosition { x: pointer.x() as f64, y: pointer.y() as f64 };
+        let button_state = motion_event.button_state().0;
+        trace!(
+            "Mouse event {device_id:?}, {action:?}, loc={position:?}, buttons={button_state:#x}"
+        );
+
+        let buttons = match action {
+            MotionAction::Down => mouse::Buttons::Down(button_state),
+            MotionAction::ButtonPress
+            | MotionAction::ButtonRelease
+            | MotionAction::Up
+            | MotionAction::HoverEnter
+            | MotionAction::HoverMove => mouse::Buttons::Held(button_state),
+            MotionAction::Cancel => mouse::Buttons::Cancelled,
+            _ => mouse::Buttons::Kept,
+        };
+        let before = self.mouse_buttons;
+        let after = mouse::held(before, buttons);
+        self.mouse_buttons = after;
+
+        let target = self.window_target();
+        let mut send = |event| callback(event::Event::WindowEvent { window_id, event }, target);
+        match action {
+            MotionAction::HoverEnter => {
+                send(event::WindowEvent::CursorEntered { device_id });
+                send(event::WindowEvent::CursorMoved { device_id, position });
+            },
+            MotionAction::HoverExit => {
+                // The hover ending as a button goes down carries the press's buttons; the press
+                // follows, so the cursor hasn't left.
+                if button_state == 0 {
+                    send(event::WindowEvent::CursorLeft { device_id });
+                }
+            },
+            MotionAction::Scroll => {
+                send(event::WindowEvent::CursorMoved { device_id, position });
+                let delta = mouse::wheel(
+                    pointer.axis_value(Axis::Hscroll),
+                    pointer.axis_value(Axis::Vscroll),
+                );
+                send(event::WindowEvent::MouseWheel {
+                    device_id,
+                    delta,
+                    phase: event::TouchPhase::Moved,
+                });
+            },
+            MotionAction::Down
+            | MotionAction::Up
+            | MotionAction::Move
+            | MotionAction::Cancel
+            | MotionAction::PointerDown
+            | MotionAction::PointerUp
+            | MotionAction::HoverMove
+            | MotionAction::ButtonPress
+            | MotionAction::ButtonRelease => {
+                send(event::WindowEvent::CursorMoved { device_id, position });
+            },
+            _ => {},
+        }
+        for (state, button) in mouse::changes(before, after) {
+            send(event::WindowEvent::MouseInput { device_id, state, button });
+        }
+    }
+
+    /// Sends `ModifiersChanged` when other modifier keys are held than before.
+    fn update_modifiers<F>(&mut self, modifiers: event::Modifiers, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        if modifiers != self.modifiers {
+            self.modifiers = modifiers;
+            callback(
+                event::Event::WindowEvent {
+                    window_id: window::WindowId(WindowId),
+                    event: event::WindowEvent::ModifiersChanged(modifiers),
+                },
+                self.window_target(),
+            );
+        }
     }
 
     pub fn run<F>(mut self, event_handler: F) -> Result<(), EventLoopError>

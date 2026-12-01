@@ -38,10 +38,11 @@ fn macos_title_bar_drags_reach_the_app() {
     );
 }
 
-// The scroll-phase policy is plain Rust over winit's own `TouchPhase`, so its tests run here.
-#[cfg(wayland_platform)]
+// The scroll-phase policy is plain Rust over winit's own `TouchPhase`, so its tests run here. It
+// and the Android mouse policy (`mouse`) name winit's types as `crate::event`.
+#[allow(unused_imports)]
 mod event {
-    pub use winit::event::TouchPhase;
+    pub use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase};
 }
 #[cfg(wayland_platform)]
 #[path = "../src/platform_impl/linux/wayland/seat/pointer/scroll.rs"]
@@ -60,4 +61,75 @@ fn wayland_pixel_wheels_report_moved() {
         axis.contains("let phase = scroll::phase("),
         "axis events don't take their phase from the scroll source"
     );
+}
+
+// The Android mouse policy is plain Rust over winit's own event types, so its tests run here.
+#[path = "../src/platform_impl/android/mouse.rs"]
+mod mouse;
+
+#[test]
+fn android_mice_are_a_pcs() {
+    // winit 0.30.13 sends every Android pointer as a touch and drops hovering, wheels and buttons
+    // ("TODO mouse events"), so a mouse (Samsung DeX, a tablet's) scrolled the page as it dragged
+    // and had no wheel, right button or hover. A mouse's events are the cursor's, its buttons and
+    // its wheel, under the rules `mouse` tests; fingers and pens stay touches.
+    let android = source("android/mod.rs");
+    let input = section(&android, "fn handle_input_event<F>(", "\n    pub fn run<F>(");
+    assert!(
+        input.contains("InputEvent::MotionEvent(motion_event) if is_mouse(motion_event) =>"),
+        "a mouse's motion events aren't told from touches"
+    );
+    for event in ["CursorEntered", "CursorLeft", "CursorMoved", "MouseWheel", "MouseInput"] {
+        assert!(input.contains(&format!("event::WindowEvent::{event}")), "no {event} on Android");
+    }
+    // Key and pointer events carry the modifier keys' meta state.
+    assert!(
+        input.matches("self.update_modifiers(keycodes::to_modifiers(").count() >= 3,
+        "Android's meta state doesn't become ModifiersChanged"
+    );
+}
+
+#[test]
+fn android_mouse_buttons_follow_the_button_state() {
+    use mouse::{changes, held, wheel, Buttons, PRIMARY, SECONDARY, TERTIARY};
+    use winit::event::{ElementState::*, MouseButton, MouseScrollDelta};
+
+    // A right click: `HoverExit` and `Down` hold the secondary button, `ButtonPress` too,
+    // `ButtonRelease` and `Up` none, and the hover starts again.
+    let exit = held(0, Buttons::Kept);
+    assert_eq!(exit, 0);
+    let down = held(exit, Buttons::Down(SECONDARY));
+    assert_eq!(changes(exit, down).collect::<Vec<_>>(), [(Pressed, MouseButton::Right)]);
+    let press = held(down, Buttons::Held(SECONDARY));
+    assert_eq!(changes(down, press).count(), 0);
+    let release = held(press, Buttons::Held(0));
+    assert_eq!(changes(press, release).collect::<Vec<_>>(), [(Released, MouseButton::Right)]);
+    assert_eq!(held(release, Buttons::Held(0)), 0);
+
+    // An injected press without buttons (`adb shell input mouse tap`) is the primary button's, and
+    // its moves keep it held until it is released.
+    let tap = held(0, Buttons::Down(0));
+    assert_eq!(tap, PRIMARY);
+    assert_eq!(held(tap, Buttons::Kept), PRIMARY);
+    assert_eq!(
+        changes(tap, held(tap, Buttons::Held(0))).collect::<Vec<_>>(),
+        [(Released, MouseButton::Left)]
+    );
+
+    // A second button during a drag, then a cancelled press; the stylus buttons are a pen's.
+    let both = held(PRIMARY, Buttons::Held(PRIMARY | TERTIARY | 32 | 64));
+    assert_eq!(both, PRIMARY | TERTIARY);
+    assert_eq!(changes(PRIMARY, both).collect::<Vec<_>>(), [(Pressed, MouseButton::Middle)]);
+    assert_eq!(
+        changes(both, held(both, Buttons::Cancelled)).collect::<Vec<_>>(),
+        [(Released, MouseButton::Left), (Released, MouseButton::Middle)]
+    );
+
+    // The back and forward buttons are keys (`KEYCODE_BACK`, `KEYCODE_FORWARD`), not winit's.
+    assert_eq!(held(0, Buttons::Held(8 | 16)), 0);
+    assert_eq!(held(0, Buttons::Down(8)), 0);
+
+    // Wheels: away from the user scrolls up (content down, positive), right moves the content left.
+    assert_eq!(wheel(0.0, 1.0), MouseScrollDelta::LineDelta(-0.0, 1.0));
+    assert_eq!(wheel(1.0, 0.0), MouseScrollDelta::LineDelta(-1.0, 0.0));
 }
