@@ -76,12 +76,17 @@ fn android_mice_are_a_pcs() {
     let android = source("android/mod.rs");
     let input = section(&android, "fn handle_input_event<F>(", "\n    pub fn run<F>(");
     assert!(
-        input.contains("InputEvent::MotionEvent(motion_event) if is_mouse(motion_event) =>"),
+        input.contains("InputEvent::MotionEvent(motion_event) if self.is_mouse(motion_event) =>"),
         "a mouse's motion events aren't told from touches"
     );
     for event in ["CursorEntered", "CursorLeft", "CursorMoved", "MouseWheel", "MouseInput"] {
         assert!(input.contains(&format!("event::WindowEvent::{event}")), "no {event} on Android");
     }
+    // A touchpad's click (a mouse source's finger holding a button) is a mouse's press too.
+    let press = section(&android, "fn press_is_mouse(", "
+}
+");
+    assert!(press.contains("Some(ToolType::Finger) =>"), "a touchpad's click is a touch");
     // Key and pointer events carry the modifier keys' meta state.
     assert!(
         input.matches("self.update_modifiers(keycodes::to_modifiers(").count() >= 3,

@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use android_activity::input::{
-    Axis, InputEvent, KeyAction, Keycode, MotionAction, MotionEvent, Source, ToolType,
+    Axis, InputEvent, KeyAction, Keycode, MotionAction, MotionEvent, ToolType,
 };
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
@@ -134,22 +134,21 @@ impl RedrawRequester {
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct KeyEventExtra {}
 
-/// Whether a motion event is a mouse's (a touchpad's cursor too) rather than a finger's or a pen's
-/// on the screen. Hovering and wheel turns are a cursor's whatever drives it: a touch can't carry
-/// them.
-fn is_mouse(motion_event: &MotionEvent<'_>) -> bool {
-    match motion_event.action() {
-        MotionAction::HoverEnter
-        | MotionAction::HoverMove
-        | MotionAction::HoverExit
-        | MotionAction::Scroll => return true,
-        _ => {},
-    }
+/// `AINPUT_SOURCE_MOUSE`: a mouse's events, and a touchpad's cursor (with `AINPUT_SOURCE_TOUCHPAD`).
+const SOURCE_MOUSE: u32 = 0x2002;
+
+/// Whether a press (`ACTION_DOWN`) begins a mouse's gesture rather than a touch: a mouse's pointer,
+/// an injected press without a tool from a mouse source (`adb shell input mouse` on older
+/// Android), or a touchpad's click (a mouse source's finger holding a button). A touchpad's
+/// two-finger swipes hold no button and stay touches, which scroll.
+fn press_is_mouse(motion_event: &MotionEvent<'_>) -> bool {
+    let from_mouse = u32::from(motion_event.source()) & SOURCE_MOUSE == SOURCE_MOUSE;
     match motion_event.pointers().next().map(|pointer| pointer.tool_type()) {
         Some(ToolType::Mouse) => true,
-        // Events injected without a tool (`adb shell input mouse` on older Android) go by their
-        // source.
-        Some(ToolType::Unknown) => motion_event.source() == Source::Mouse,
+        Some(ToolType::Unknown) => from_mouse,
+        Some(ToolType::Finger) => {
+            from_mouse && mouse::held(0, mouse::Buttons::Held(motion_event.button_state().0)) != 0
+        },
         _ => false,
     }
 }
@@ -170,6 +169,8 @@ pub struct EventLoop<T: 'static> {
     modifiers: event::Modifiers,
     /// The mouse buttons held (`mouse::held`).
     mouse_buttons: u32,
+    /// The device whose press is a mouse's (`press_is_mouse`), from its `Down` to its `Up`.
+    mouse_press: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +222,7 @@ impl<T: 'static> EventLoop<T> {
             combining_accent: None,
             modifiers: event::Modifiers::default(),
             mouse_buttons: 0,
+            mouse_press: None,
         })
     }
 
@@ -420,7 +422,7 @@ impl<T: 'static> EventLoop<T> {
     {
         let mut input_status = InputStatus::Handled;
         match event {
-            InputEvent::MotionEvent(motion_event) if is_mouse(motion_event) => {
+            InputEvent::MotionEvent(motion_event) if self.is_mouse(motion_event) => {
                 self.update_modifiers(keycodes::to_modifiers(motion_event.meta_state()), callback);
                 self.handle_mouse_event(motion_event, callback);
             },
@@ -533,6 +535,34 @@ impl<T: 'static> EventLoop<T> {
         input_status
     }
 
+    /// Whether a motion event is a mouse's (a touchpad's cursor too) rather than a finger's or a
+    /// pen's on the screen. Hovering and wheel turns are a cursor's whatever drives it (a touch
+    /// can't carry them); a press is decided as it begins (`press_is_mouse`) and its moves, buttons
+    /// and end go the same way.
+    fn is_mouse(&mut self, motion_event: &MotionEvent<'_>) -> bool {
+        let device = motion_event.device_id();
+        match motion_event.action() {
+            MotionAction::HoverEnter
+            | MotionAction::HoverMove
+            | MotionAction::HoverExit
+            | MotionAction::Scroll => true,
+            MotionAction::Down => {
+                let mouse = press_is_mouse(motion_event);
+                self.mouse_press = mouse.then_some(device);
+                mouse
+            },
+            MotionAction::Up | MotionAction::Cancel if self.mouse_press == Some(device) => {
+                self.mouse_press = None;
+                true
+            },
+            _ => {
+                self.mouse_press == Some(device)
+                    || motion_event.pointers().next().map(|pointer| pointer.tool_type())
+                        == Some(ToolType::Mouse)
+            },
+        }
+    }
+
     /// A mouse's motion event (`is_mouse`) as a PC's: the cursor's moves, its buttons and its wheel.
     /// Android ends the hover as a button goes down and starts it again once the last is released,
     /// so a click comes as `HoverExit`, `Down`, `ButtonPress`, `ButtonRelease`, `Up`, `HoverEnter`.
@@ -583,7 +613,7 @@ impl<T: 'static> EventLoop<T> {
             MotionAction::HoverExit => {
                 // The hover ending as a button goes down carries the press's buttons; the press
                 // follows, so the cursor hasn't left.
-                if button_state == 0 {
+                if mouse::held(0, mouse::Buttons::Held(button_state)) == 0 {
                     send(event::WindowEvent::CursorLeft { device_id });
                 }
             },
